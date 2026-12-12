@@ -37,6 +37,8 @@ stats is {"frames": 0.0, "drops": 0.0}
 
 # ---- ARP cache: "a.b.c.d" -> [m0..m5] ----
 arpc is {}
+# One synchronous arp_resolve may await one peer at a time.
+arpp is {"key": "", "active": 0}
 
 # ---- per-protocol RX queues (head-index, compacted when drained) ----
 icmpq is []
@@ -144,6 +146,8 @@ define arp_lookup(ip) as:                 # cached MAC list, or 0
 # the wire / the tape) in both the recorded and the replayed context.
 define arp_flush() as:
     arpc is {}
+    arpp["key"] is ""
+    arpp["active"] is 0
 
 # Craft one who-has for ip (sender = our config; the M13-1 probe
 # convention keeps ARP legal before a lease: sender ip may be 0.0.0.0).
@@ -165,17 +169,26 @@ define arp_resolve(ip, ms) as:
     local hit is arp_lookup of (ip)
     if (type of hit) == "list":
         return hit
+    local k is ipkey of (ip)
+    arpp["key"] is ""
+    arpp["active"] is 0
     local tries is 0
     local bound is ms / 30
     loop while tries < bound:
         if (tries % 33) == 0:
-            arp_whohas of (ip)
+            if (arp_whohas of (ip)) == 1:
+                arpp["key"] is k
+                arpp["active"] is 1
         pump of []
         hit is arp_lookup of (ip)
         if (type of hit) == "list":
+            arpp["key"] is ""
+            arpp["active"] is 0
             return hit
         gfx_delay of 30
         tries is tries + 1
+    arpp["key"] is ""
+    arpp["active"] is 0
     return 0
 
 define arp_in(r, n) as:
@@ -192,20 +205,36 @@ define arp_in(r, n) as:
         stats["drops"] is stats["drops"] + 1.0
         return 0
     local op is be16get of [r, 20]
+    if (op != 1) and (op != 2):
+        return 1
     local smac is bytes_at of [r, 22, 6]
+    if (bytes_at of [r, 6, 6]) != smac:
+        return 1
     local sip is bytes_at of [r, 28, 4]
-    # replies AND requests both teach the cache (RFC 826 merge rule)
-    if (sip[0] + sip[1] + sip[2] + sip[3]) > 0:
+    local tmac is bytes_at of [r, 32, 6]
+    local tip is bytes_at of [r, 38, 4]
+    local m is our_mac of []
+    # A reply may teach only the resolution that caused our who-has.
+    # This keeps unsolicited requests/replies from replacing a next hop.
+    if op == 2:
+        if (sip[0] + sip[1] + sip[2] + sip[3]) == 0:
+            return 1
+        if (tip != cfg["ip"]) or (tmac != m):
+            return 1
         local k is ipkey of (sip)
+        if arpp["active"] != 1:
+            return 1
+        if arpp["key"] != k:
+            return 1
         arpc[k] is smac
-    if op != 1:
+        arpp["key"] is ""
+        arpp["active"] is 0
         return 1
     if cfg["up"] == 0:
         return 1
-    if (bytes_at of [r, 38, 4]) != cfg["ip"]:
+    if tip != cfg["ip"]:
         return 1
     # who-has us -> reply (unicast back to the asker)
-    local m is our_mac of []
     local f is buffer of 42
     put_bytes of [f, 0, smac]
     put_bytes of [f, 6, m]
