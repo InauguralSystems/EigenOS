@@ -444,7 +444,7 @@ upstream, never worked around.
       blk_unlock (the T3200's Linux disk reads as an MBR → mount 0 →
       writes never unlock), and format refuses unless the operator
       unlocked by hand. PROVEN: hosted twin
-      (tools/regionfs_twin_hosted.eigs, 74 checks) = functional suite
+      (tools/regionfs_twin_hosted.eigs, 82 checks) = functional suite
       + THE CRASH SWEEP — every sector-write prefix of six ops
       (format, multi-sector create, RMW append, create, rename-over-
       existing, remove) mounted from a crashed-disk snapshot and

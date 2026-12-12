@@ -15,8 +15,8 @@
 #   LBA 2 + i*S    data slot i (S = slot_sectors, fixed at format).
 #
 # A file is a table entry {name (<=20 bytes), slot, length}; capacity
-# is the slot size — this is a REGION table, not a general filesystem;
-# tidelog is the real store on top.
+# is the smaller of the slot size and MAX_FILE_BYTES — this is a REGION
+# table, not a general filesystem; tidelog is the real store on top.
 #
 # THE COMMIT DISCIPLINE (how rename(2)'s atomicity is EARNED with no
 # kernel underneath): data sectors first, blk_flush, then the new
@@ -39,6 +39,11 @@ MAGIC is [69, 73, 71, 83, 82, 69, 71, 78]
 MAX_NAME is 20
 ENT_SIZE is 32
 ENT_BASE is 24
+MAX_FILES is 15
+# Whole-file reads cross the script buffer, the HAL staging buffer, and
+# the caller's value. 8 MiB remains above the standard 64 MiB store's
+# 5,592,064-byte slots while bounding attacker-controlled allocation.
+MAX_FILE_BYTES is 8388608
 
 mounted is 0
 gen is 0
@@ -114,6 +119,25 @@ define d_get(d, i) as:
 
 # ---- superblock encode/decode/commit -------------------------------
 
+define geometry_valid(ss, mf, total) as:
+    if (ss < 1) or (mf < 1) or (mf > MAX_FILES):
+        return 0
+    if (total < 2) or (2 + mf * ss > total):
+        return 0
+    return 1
+
+define entry_fits(slot, nbytes, ss, mf, total) as:
+    if (geometry_valid of [ss, mf, total]) == 0:
+        return 0
+    if (slot < 0) or (slot >= mf) or (nbytes < 0):
+        return 0
+    if (nbytes > ss * 512) or (nbytes > MAX_FILE_BYTES):
+        return 0
+    local usedsec is (nbytes + 511) // 512
+    if 2 + slot * ss + usedsec > total:
+        return 0
+    return 1
+
 define sb_encode(g) as:
     local b is buffer of 512
     local i is 0
@@ -135,8 +159,10 @@ define sb_encode(g) as:
     le_put of [b, 508, adler_of of [b, 508], 4]
     return b
 
-define sb_parse(b) as:
-    # -> generation, or -1 when the copy is invalid (bad magic/checksum)
+define sb_parse(b, total) as:
+    # -> generation, or -1 when the copy is invalid. The checksum only
+    # detects tears; geometry and every attacker-controlled entry field
+    # must be safe before this copy can become mounted state.
     if b == null:
         return 0 - 1
     if (buf_len of b) != 512:
@@ -148,6 +174,32 @@ define sb_parse(b) as:
         i is i + 1
     if (le_get of [b, 508, 4]) != (adler_of of [b, 508]):
         return 0 - 1
+    local ss is le_get of [b, 14, 2]
+    local mf is buf_get of [b, 16]
+    if (geometry_valid of [ss, mf, total]) == 0:
+        return 0 - 1
+    local e is 0
+    loop while e < mf:
+        local off is ENT_BASE + e * ENT_SIZE
+        local present is buf_get of [b, off + 20]
+        if (present != 0) and (present != 1):
+            return 0 - 1
+        if present == 1:
+            local slot is bit_or of [buf_get of [b, off + 21], 0]
+            local nbytes is le_get of [b, off + 22, 6]
+            if (entry_fits of [slot, nbytes, ss, mf, total]) == 0:
+                return 0 - 1
+            local name is name_get of [b, off]
+            local prev is 0
+            loop while prev < e:
+                local poff is ENT_BASE + prev * ENT_SIZE
+                if (buf_get of [b, poff + 20]) == 1:
+                    if (bit_or of [buf_get of [b, poff + 21], 0]) == slot:
+                        return 0 - 1
+                    if (name_get of [b, poff]) == name:
+                        return 0 - 1
+                prev is prev + 1
+        e is e + 1
     return le_get of [b, 8, 6]
 
 define sb_load(b) as:
@@ -213,8 +265,11 @@ define format(want_slotsec is null, want_maxf is null) as:
     local mf is want_maxf
     if mf == null:
         mf is 12
-    if mf > 15:
-        mf is 15
+    if mf > MAX_FILES:
+        mf is MAX_FILES
+    if mf < 1:
+        print of "regionfs: invalid file count"
+        return 0
     local ss is want_slotsec
     if ss == null:
         ss is (total - 2) // mf
@@ -242,17 +297,23 @@ define format(want_slotsec is null, want_maxf is null) as:
     return 1
 
 define mount() as:
-    # verify the magic FIRST; only then unlock writes for this boot
+    # Validate one immutable read of each copy before loading any fields;
+    # only a fully safe regionfs superblock may unlock writes this boot.
+    mounted is 0
     if (blk_present of []) == 0:
         return 0
-    local ga is sb_parse of (blk_read of 0)
-    local gb is sb_parse of (blk_read of 1)
+    local total is blk_sectors of []
+    local ba is blk_read of 0
+    local bb is blk_read of 1
+    local ga is sb_parse of [ba, total]
+    local gb is sb_parse of [bb, total]
     if (ga < 0) and (gb < 0):
         return 0
     local pick is 0
+    local b is ba
     if gb > ga:
         pick is 1
-    local b is blk_read of pick
+        b is bb
     sb_load of b
     if pick == 0:
         gen is ga
@@ -279,6 +340,11 @@ define read_bytes_buf(path) as:
     if ei < 0:
         return null
     local ent is tab[ei]
+    # Defense at the allocation boundary: even corrupted in-memory state
+    # cannot turn a length into a buffer before it passes every bound.
+    local total is blk_sectors of []
+    if (entry_fits of [ent.slot, ent.len, slotsec, maxf, total]) == 0:
+        return null
     local out is buffer of ent.len
     local base is slot_lba of ent.slot
     local got is 0
@@ -302,23 +368,25 @@ define write_bytes(path, data, appendflag) as:
         return 0
     local dlen is d_len of data
     local ei is find_ent of path
+    local newslot is 0 - 1
     if ei < 0:
-        local s is free_slot of []
-        if s < 0:
+        newslot is free_slot of []
+        if newslot < 0:
             print of "regionfs: no free slot"
             return 0
         if (len of path) > MAX_NAME:
             print of "regionfs: name too long"
             return 0
-        append of [tab, {"name": path, "slot": s, "len": 0}]
-        ei is (len of tab) - 1
-    local ent is tab[ei]
     local start is 0
-    if appendflag == 1:
-        start is ent.len
-    if start + dlen > slotsec * 512:
+    if (ei >= 0) and (appendflag == 1):
+        start is tab[ei].len
+    if (start + dlen > slotsec * 512) or (start + dlen > MAX_FILE_BYTES):
         print of "regionfs: region full"
         return 0
+    if ei < 0:
+        append of [tab, {"name": path, "slot": newslot, "len": 0}]
+        ei is (len of tab) - 1
+    local ent is tab[ei]
     local base is slot_lba of ent.slot
     local pos is start
     local di is 0
