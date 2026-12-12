@@ -40,9 +40,10 @@ ROOT=$(pwd -P)
 EIGS_BIN=${EIGS_BIN:-../EigenScript/src/eigenscript}
 TWIN_TIMEOUT=${TWIN_TIMEOUT:-120}
 
-# name:checks -- the per-check PASS lines each twin must print (measured
-# 2026-11-01 against EigenScript 729e268e; hq#58).
-PINNED="desktop:58 dhcp:21 icmp:21 inet:39 kbd:22 net:12 regionfs:82 rtc:17 spkr:9 tidefs:21 udp:16 win_sat:11 win_sheet:15"
+# name:checks -- the per-check PASS lines each twin must print (baseline
+# measured 2026-11-01 against EigenScript 729e268e; hq#58, then kept in
+# lockstep with reviewed check additions).
+PINNED="desktop:58 dhcp:21 icmp:21 inet:44 kbd:22 net:12 regionfs:82 rtc:17 spkr:9 tidefs:21 udp:16 win_sat:11 win_sheet:15"
 
 die() { echo "twin-gate: FAIL: $*"; exit 1; }
 

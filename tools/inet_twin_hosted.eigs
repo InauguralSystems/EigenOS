@@ -131,6 +131,18 @@ check of ["be32get", inet.be32get of [hb, 0], 0xBEEF0102]
 check of ["configure returns haveip", inet.configure of [[10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 2, 2]], 1]
 check of ["cfg committed", inet.cfg["ip"], [10, 0, 2, 15]]
 
+# ---- RX queue cap: physical FIFO storage, not a logical head ----
+q is []
+i is 0
+loop while i < 40:
+    inet.qput of [q, i]
+    i is i + 1
+check of ["queue backing storage capped at 32", len of q, 32]
+check of ["queue cap drops the oldest records", q[0], 8]
+check of ["queue cap preserves the newest record", q[31], 39]
+check of ["queue take preserves FIFO order", inet.qtake of (q), 8]
+check of ["queue take physically removes its record", len of q, 31]
+
 # ---- ARP: resolve miss -> exact who-has on the wire ----
 reset of ([])
 r is inet.arp_resolve of [[10, 0, 2, 2], 100]

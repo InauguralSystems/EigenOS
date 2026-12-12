@@ -40,11 +40,9 @@ arpc is {}
 # One synchronous arp_resolve may await one peer at a time.
 arpp is {"key": "", "active": 0}
 
-# ---- per-protocol RX queues (head-index, compacted when drained) ----
+# ---- per-protocol RX queues (physical drop-oldest cap, 32 each) ----
 icmpq is []
-icmpqi is 0
 udpq is []
-udpqi is 0
 
 # ================= byte helpers =================
 
@@ -292,10 +290,17 @@ define ip_send(dip, proto, seg) as:
     buf_copy of [seg, 0, f, 34, sl]
     return net_send of f
 
-define qcap(q, qi) as:                    # drop-oldest bound, cap 32
-    if ((len of q) - qi) >= 32:
-        return qi + 1
-    return qi
+define qput(q, e) as:                     # append with physical cap
+    if (len of q) >= 32:
+        list_remove_at of [q, 0]
+    append of [q, e]
+
+define qtake(q) as:                       # physical FIFO removal
+    if (len of q) == 0:
+        return null
+    local e is q[0]
+    list_remove_at of [q, 0]
+    return e
 
 define ip_in(r, n) as:
     if n < 34:
@@ -335,8 +340,7 @@ define ip_in(r, n) as:
     if proto == 1:
         local seg is buffer of pl
         buf_copy of [r, o, seg, 0, pl]
-        icmpqi is qcap of [icmpq, icmpqi]
-        append of [icmpq, {"ip": sip, "seg": seg}]
+        qput of [icmpq, {"ip": sip, "seg": seg}]
         return 1
     if proto == 17:
         udp_in of [r, o, pl, sip, dst]
@@ -370,8 +374,7 @@ define udp_in(r, o, pl, sip, dip) as:
     local data is buffer of dl
     if dl > 0:
         buf_copy of [r, o + 8, data, 0, dl]
-    udpqi is qcap of [udpq, udpqi]
-    append of [udpq, {"ip": sip, "sport": be16get of [r, o], "dport": be16get of [r, o + 2], "data": data}]
+    qput of [udpq, {"ip": sip, "sport": be16get of [r, o], "dport": be16get of [r, o + 2], "data": data}]
     return 1
 
 # ================= the pump + queue takes =================
@@ -397,23 +400,14 @@ define pump() as:
     return 1
 
 define icmp_take() as:                    # next ICMP record, or null
-    if icmpqi >= (len of icmpq):
-        icmpq is []
-        icmpqi is 0
-        return null
-    local e is icmpq[icmpqi]
-    icmpqi is icmpqi + 1
-    return e
+    return qtake of (icmpq)
 
 # Next datagram for port, or null. Single-listener model: scanning
 # past a datagram for another port DROPS it (no consumer exists for
 # it by construction — one REPL, one listener at a time).
 define udp_take(port) as:
-    loop while udpqi < (len of udpq):
-        local e is udpq[udpqi]
-        udpqi is udpqi + 1
+    loop while (len of udpq) > 0:
+        local e is qtake of (udpq)
         if e["dport"] == port:
             return e
-    udpq is []
-    udpqi is 0
     return null
