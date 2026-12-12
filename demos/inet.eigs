@@ -35,8 +35,10 @@ ipident is 1
 # ---- wire counters (stats["frames"] / stats["drops"]) ----
 stats is {"frames": 0.0, "drops": 0.0}
 
-# ---- ARP cache: "a.b.c.d" -> [m0..m5] ----
+# ---- ARP cache: "a.b.c.d" -> [m0..m5], bounded LRU ----
+ARP_CAP is 32
 arpc is {}
+arporder is []
 # One synchronous arp_resolve may await one peer at a time.
 arpp is {"key": "", "active": 0}
 
@@ -131,11 +133,42 @@ define configure(ip, mask, gw) as:
 
 # ================= ARP =================
 
+# Admit or refresh one validated mapping. The order list is kept in
+# least-to-most-recent order and is bounded with the dictionary.
+define arp_learn(ip, mac) as:
+    local k is ipkey of (ip)
+    local i is 0
+    local found is 0
+    loop while (i < (len of arporder)) and (found == 0):
+        if arporder[i] == k:
+            list_remove_at of [arporder, i]
+            found is 1
+        if found == 0:
+            i is i + 1
+    if found == 0:
+        if (len of arporder) >= ARP_CAP:
+            local old is arporder[0]
+            list_remove_at of [arporder, 0]
+            if has_key of [arpc, old]:
+                dict_remove of [arpc, old]
+    arpc[k] is mac
+    append of [arporder, k]
+    return 1
+
 define arp_lookup(ip) as:                 # cached MAC list, or 0
     local k is ipkey of (ip)
     if has_key of [arpc, k]:
-        return arpc[k]
+        # A successful use makes this entry the most recently used.
+        local mac is arpc[k]
+        arp_learn of [ip, mac]
+        return mac
     return 0
+
+define arp_cache_size() as:
+    return len of (keys of arpc)
+
+define arp_cache_order_size() as:
+    return len of arporder
 
 # Empty the ARP cache. The cache is live module state that a prior
 # resolve (e.g. the boot self-test's gateway ping) leaves warm; a run
@@ -144,6 +177,7 @@ define arp_lookup(ip) as:                 # cached MAC list, or 0
 # the wire / the tape) in both the recorded and the replayed context.
 define arp_flush() as:
     arpc is {}
+    arporder is []
     arpp["key"] is ""
     arpp["active"] is 0
 
@@ -224,7 +258,11 @@ define arp_in(r, n) as:
             return 1
         if arpp["key"] != k:
             return 1
-        arpc[k] is smac
+        if cfg["up"] == 0:
+            return 1
+        if (bytes_at of [r, 0, 6]) != m:
+            return 1
+        arp_learn of [sip, smac]
         arpp["key"] is ""
         arpp["active"] is 0
         return 1

@@ -14,6 +14,7 @@ t_sent is []            # every net_send frame, captured as a byte list
 t_feed is []            # frames net_recv serves (0 = "nothing pending")
 t_fi is 0
 t_tnow is 0
+t_send_ok is 1
 
 define net_mac() as:
     local m is buffer of 6
@@ -32,7 +33,7 @@ define net_send(f) as:
         append of [l, buf_get of [f, i]]
         i is i + 1
     append of [t_sent, l]
-    return 1
+    return t_send_ok
 
 define net_recv() as:
     if t_fi >= (len of t_feed):
@@ -72,6 +73,7 @@ define reset(tape) as:
     t_sent is []
     t_feed is tape
     t_fi is 0
+    t_send_ok is 1
 
 define check(tag, got, want) as:
     if got == want:
@@ -317,6 +319,71 @@ check of ["off-subnet: routed via the gateway MAC", len of t_sent, 1]
 b is t_sent[0]
 check of ["gateway MAC on an off-subnet dst", [b[0], b[1], b[2], b[3], b[4], b[5]], [0x52, 0x55, 0x0A, 0x00, 0x02, 0x02]]
 check of ["ip dst stays the real target", [b[30], b[31], b[32], b[33]], [8, 8, 8, 8]]
+
+# ---- ARP admission and cache bounds ----
+inet.arp_flush of []
+check of ["flush clears the ARP cache", inet.arp_cache_size of [], 0]
+check of ["flush clears the LRU order", inet.arp_cache_order_size of [], 0]
+
+reset of ([frame of arpreply])
+inet.pump of []
+check of ["unsolicited ARP reply is not cached", inet.arp_cache_size of [], 0]
+
+reset of ([frame of arpreply])
+t_send_ok is 0
+r is inet.arp_resolve of [[10, 0, 2, 2], 100]
+check of ["reply after failed request is not cached", inet.arp_cache_size of [], 0]
+
+badop is []
+extend of [badop, arpreply]
+badop[21] is 3
+reset of ([frame of badop])
+inet.pump of []
+check of ["unsupported ARP opcode is not cached", inet.arp_cache_size of [], 0]
+
+reset of ([frame of otherhas])
+inet.pump of []
+check of ["request for another host is not cached", inet.arp_cache_size of [], 0]
+
+spoof is []
+extend of [spoof, whohas]
+spoof[11] is 2
+reset of ([frame of spoof])
+inet.pump of []
+check of ["mismatched Ethernet sender is not cached", inet.arp_cache_size of [], 0]
+check of ["mismatched Ethernet sender gets no reply", len of t_sent, 0]
+
+# Populate only through replies to successfully transmitted resolutions.
+define resolve_peer(last) as:
+    local reply is []
+    extend of [reply, arpreply]
+    reply[11] is last
+    reply[27] is last
+    reply[30] is 3
+    reply[31] is last
+    reset of ([frame of reply])
+    return inet.arp_resolve of [[10, 0, 3, last], 100]
+
+# More valid resolutions than the capacity remain bounded. Touching the
+# first entry before the overflow also pins the least-recently-used rule.
+i is 1
+loop while i <= 32:
+    r is resolve_peer of (i)
+    i is i + 1
+check of ["full cache reaches its fixed capacity", inet.arp_cache_size of [], 32]
+check of ["lookup refreshes first cache entry", inet.arp_lookup of ([10, 0, 3, 1]), [0x52, 0x55, 0x0A, 0x00, 0x02, 1]]
+i is 33
+loop while i <= 40:
+    r is resolve_peer of (i)
+    i is i + 1
+check of ["unique sender stream remains capacity bounded", inet.arp_cache_size of [], 32]
+check of ["recently used entry survives eviction", inet.arp_lookup of ([10, 0, 3, 1]), [0x52, 0x55, 0x0A, 0x00, 0x02, 1]]
+check of ["least recently used entry was evicted", inet.arp_lookup of ([10, 0, 3, 2]), 0]
+check of ["newest admitted entry remains cached", inet.arp_lookup of ([10, 0, 3, 40]), [0x52, 0x55, 0x0A, 0x00, 0x02, 40]]
+
+inet.arp_flush of []
+check of ["final flush empties the ARP cache", inet.arp_cache_size of [], 0]
+check of ["final flush empties the LRU order", inet.arp_cache_order_size of [], 0]
 
 print of ""
 if fails == 0:
