@@ -418,11 +418,23 @@ def phase_d():
         except socket.timeout:
             return got
 
-    def inject_until(frame, want_pred, secs):
+    # The guest answers our who-has without learning from it. Act as the
+    # peer only during the echo checks, after the silent boot has finished.
+    peer_query = arp_request_bytes()
+    peer_reply = V.eth(MACB, PEER_MAC, 0x0806,
+                       V.arp(2, PEER_MAC, PEER_IP, MACB, US_IP))
+    answered_query = False
+
+    def inject_until(frame, want_pred, secs, *, resolve_peer=False):
+        nonlocal answered_query
         deadline = time.time() + secs
         while time.time() < deadline:
             sock.sendto(frame, ("127.0.0.1", qport))
             for d in drain():
+                if (resolve_peer and d.startswith(peer_query)
+                        and not any(d[len(peer_query):])):
+                    sock.sendto(peer_reply, ("127.0.0.1", qport))
+                    answered_query = True
                 if want_pred(d):
                     return d
         return None
@@ -463,7 +475,8 @@ def phase_d():
                 and seg[4:8] == struct.pack(">HH", 0xBEEF, 7)
                 and seg[8:] == b"PING-THE-GUEST"
                 and d[26:30] == bytes(US_IP) and d[30:34] == bytes(PEER_IP))
-    got = inject_until(ping, is_echo_reply, 12)
+    got = inject_until(ping, is_echo_reply, 12, resolve_peer=True)
+    check("guest resolved the peer before echoing", answered_query)
     check("injected echo request answered (checksums verified outside)",
           got is not None)
 
@@ -488,7 +501,7 @@ def phase_d():
                 and V.csum_ok(d[14:34])
                 and V.udp_ok(d[26:30], d[30:34], seg)
                 and d[26:30] == bytes(US_IP) and d[30:34] == bytes(PEER_IP))
-    got = inject_until(dgram, is_udp_echo, 30)
+    got = inject_until(dgram, is_udp_echo, 30, resolve_peer=True)
     check("injected datagram echoed (ports mirrored, checksums verified)",
           got is not None)
 
