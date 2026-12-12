@@ -1,0 +1,1 @@
+- Regionfs declares both format options as optional so the kernel and boot gate can still request the default disk layout when EigenScript starts rejecting missing required arguments.

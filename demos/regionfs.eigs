@@ -201,7 +201,7 @@ define slot_lba(slot) as:
 
 # ---- the public seam -------------------------------------------------
 
-define format(want_slotsec, want_maxf) as:
+define format(want_slotsec is null, want_maxf is null) as:
     # DANGEROUS BY DESIGN: lays a fresh empty region table over the
     # disk. Refuses unless the operator ran blk_unlock by hand (a
     # locked blk_write fails and format reports it). Defaults: 12

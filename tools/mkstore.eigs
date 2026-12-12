@@ -52,6 +52,10 @@ load_file of "../demos/regionfs.eigs"
 if (format of []) != 1:
     print of "mkstore: format failed"
     exit of 1
+# Two sectors hold the superblocks. The default 12 files split the rest.
+if (maxf != 12) or (slotsec != (SIM_SECTORS - 2) // 12):
+    print of "mkstore: unexpected default region geometry"
+    exit of 1
 payload is buffer of 40
 bi is 0
 loop while bi < 40:
