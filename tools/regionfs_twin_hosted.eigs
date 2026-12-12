@@ -5,7 +5,9 @@
 #   1. functional tests against a hand-maintained oracle (create,
 #      append across sector boundaries, truncate, rename-over-existing,
 #      remove, slot exhaustion, capacity, remount-from-disk)
-#   2. THE CRASH SWEEP — the sector-write analog of tidelog's
+#   2. valid-checksum malformed metadata (length, geometry, duplicates)
+#      is refused before mount, read allocation, or write unlock
+#   3. THE CRASH SWEEP — the sector-write analog of tidelog's
 #      every-offset truncation sweep: for every operation, every prefix
 #      of its sector writes is applied to a snapshot, the layer is
 #      re-mounted from that crashed disk, and the visible state must
@@ -19,6 +21,7 @@
 disk is {}
 wlog is []
 SIM_SECTORS is 128
+unlocks is 0
 
 define bcopy(src) as:
     local out is buffer of 512
@@ -38,6 +41,7 @@ define blk_model() as:
     return "SIMDISK"
 
 define blk_unlock() as:
+    unlocks is unlocks + 1
     return 1
 
 define blk_flush() as:
@@ -212,6 +216,61 @@ define snap_disk_from(s) as:
     for k in keys of s:
         out[k] is bcopy of s[k]
     return out
+
+# ---- malformed metadata is rejected before whole-file allocation ---
+# Each copy has a valid checksum so these checks exercise semantic bounds,
+# not the existing torn-write detector. Only copy A is installed, making a
+# rejected copy a failed mount rather than fallback to the valid sibling.
+define finish_sb(b) as:
+    le_put of [b, 508, adler_of of [b, 508], 4]
+    return b
+
+define mount_only_copy(b) as:
+    disk is {}
+    disk["0"] is bcopy of b
+    mounted is 0
+    return mount of []
+
+saved_disk is snap_disk of []
+saved_total is SIM_SECTORS
+good_sb is bcopy of saved_disk[str of active]
+unlocks_before_bad is unlocks
+
+bad is bcopy of good_sb
+le_put of [bad, ENT_BASE + 22, slotsec * 512 + 1, 6]
+finish_sb of bad
+check of ["oversized entry mount refused", mount_only_copy of bad, 0]
+check of ["oversized entry remains unreadable", (read_bytes_buf of "a") == null, true]
+
+bad is bcopy of good_sb
+le_put of [bad, ENT_BASE + 22, 281474976710655, 6]
+finish_sb of bad
+check of ["six-byte maximum length refused", mount_only_copy of bad, 0]
+
+bad is bcopy of good_sb
+le_put of [bad, 14, 32, 2]
+finish_sb of bad
+check of ["device-exceeding geometry refused", mount_only_copy of bad, 0]
+
+SIM_SECTORS is 20000
+bad is bcopy of good_sb
+le_put of [bad, 14, (MAX_FILE_BYTES // 512) + 1, 2]
+buf_set of [bad, 16, 1]
+buf_set of [bad, ENT_BASE + 21, 0]
+le_put of [bad, ENT_BASE + 22, MAX_FILE_BYTES + 1, 6]
+finish_sb of bad
+check of ["whole-file cap enforced", mount_only_copy of bad, 0]
+SIM_SECTORS is saved_total
+
+bad is bcopy of good_sb
+buf_set of [bad, ENT_BASE + ENT_SIZE + 21, buf_get of [bad, ENT_BASE + 21]]
+finish_sb of bad
+check of ["duplicate slot refused", mount_only_copy of bad, 0]
+check of ["invalid copies never unlock", unlocks, unlocks_before_bad]
+
+disk is snap_disk_from of saved_disk
+mounted is 0
+check of ["validated store still mounts", mount of [], 1]
 
 # fresh simulated disk for the sweep
 disk is {}
