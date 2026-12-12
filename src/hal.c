@@ -27,6 +27,7 @@
 #include "io.h"
 #include "irqhook.h"
 #include "e1000.h"
+#include "journal_replay.h"
 #include "eigs_embed.h"        /* from EigenScript/src, via -I in the Makefile */
 
 /* Console fan-out: serial always (headless log); VGA once the REPL owns
@@ -1123,8 +1124,7 @@ static int g_rp_driving;         /* a session replay is being driven */
  * I records by journal_replay and DRIVEN BY THE REPL LOOP between
  * evals (never from inside a builtin — that would nest the VM on the
  * primary state). */
-static char **g_rp_lines;
-static int    g_rp_count;
+static JournalInputs g_rp;
 
 /* Append a run of already-filtered bytes to the ring, with the auto
  * flight-recorder's newest-half slide. */
@@ -1169,51 +1169,30 @@ static void jrn_raw_append(const char *bytes, size_t len) {
 /* The trace sink, RECORD-FILTERED. The runtime emits per-line `L`
  * records (and `A`/`S` scope/assignment records) for full-trace
  * debugging, but the M11 replay path consumes only `N` (nondeterministic
- * input) and `I` (submitted source) records plus the `V` version
- * header — the replay-take reader skips everything else, and
- * journal_replay re-drives the I lines. Storing the L/A/S flood is pure
- * dead weight: M13-2 surfaced it hard — a single DHCP acquire crafts
+ * input) and their `C` continuations, `I` (submitted source) records
+ * plus the `V` version and `B` stream headers. Only EigenOS consumes I.
+ * The L/A/S records are expensive. A single DHCP acquire crafts
  * and checksums a 300-byte packet across tens of thousands of executed
  * lines, so the FULL trace ran ~57 KB and took ~140 s to persist
  * through pure-script regionfs (~400 B/s under TCG), while the same
- * session's I+N+V content is a few KB. So keep only I/N/V; drop the
+ * session's I+N+V content is a few KB. So keep only I/N/C/V/B; drop the
  * rest. Streaming, first-byte-of-line classification (the sink flushes
  * per record at each newline, but a large N frame record can span
  * chunks, so the keep/drop decision persists until the next newline —
  * never re-decided mid-record). */
-static int g_jrn_line_start = 1;   /* next byte begins a fresh record */
-static int g_jrn_line_keep  = 1;   /* keep the record currently streaming */
+static JournalFilter g_jrn_filter;
 
 static void jrn_sink(const char *bytes, size_t len, void *ud) {
     (void)ud;
     if (g_fsd_busy) return;      /* fs-daemon machinery is not session activity */
-    size_t run = 0;              /* start of the current kept run in bytes[] */
-    for (size_t i = 0; i < len; i++) {
-        if (g_jrn_line_start) {
-            char c = bytes[i];
-            int keep = (c == 'I' || c == 'N' || c == 'V');
-            if (keep != g_jrn_line_keep) {
-                /* boundary: flush the run accumulated under the old
-                 * decision, then switch */
-                if (g_jrn_line_keep && i > run)
-                    jrn_raw_append(bytes + run, i - run);
-                run = i;
-                g_jrn_line_keep = keep;
-            }
-            g_jrn_line_start = 0;
-        }
-        if (bytes[i] == '\n') g_jrn_line_start = 1;
-    }
-    if (g_jrn_line_keep && len > run)
-        jrn_raw_append(bytes + run, len - run);
+    journal_filter(&g_jrn_filter, bytes, len, jrn_raw_append);
 }
 
 /* Install the filtering sink for a fresh tape open. Resets the line
  * classifier so the newly-emitted V header is seen from a clean line
  * boundary (kept), and every install emits its own V header. */
 static void jrn_sink_install(void) {
-    g_jrn_line_start = 1;
-    g_jrn_line_keep  = 1;
+    g_jrn_filter = (JournalFilter){0};
     eigs_set_trace_sink(jrn_sink, 0);
 }
 
@@ -1228,9 +1207,8 @@ static void jrn_auto_flush(void) {
 }
 
 /* Record one submitted REPL source unit as an `I <escaped>` record in
- * the journal, INTERLEAVED with the runtime's own L/A/N records (the
- * runtime's replay reader skips anything that isn't `N ...`, so the
- * tape stays valid for it). Newlines and backslashes are escaped so a
+ * the journal. journal_install takes these lines out before handing
+ * the tape to the runtime. Newlines and backslashes are escaped so a
  * multi-line block is one record line. journal_* meta-lines are NOT
  * recorded — a replayed session must not rewrite the journal it is
  * replaying from. */
@@ -1275,28 +1253,6 @@ static EigsValue *b_journal_off(EigsValue *a) {
     return eigs_value_new_int(ok ? n : 0);
 }
 
-/* unescape one I record body [s, s+n) into a fresh C string */
-static char *jrn_unescape(const char *s, int n) {
-    char *out = malloc((size_t)n + 1);
-    if (!out) return 0;
-    int o = 0;
-    for (int i = 0; i < n; i++) {
-        if (s[i] == '\\' && i + 1 < n) {
-            i++;
-            out[o++] = (s[i] == 'n') ? '\n' : s[i];
-        } else out[o++] = s[i];
-    }
-    out[o] = 0;
-    return out;
-}
-
-static void rp_clear(void) {
-    for (int i = 0; i < g_rp_count; i++) free(g_rp_lines[i]);
-    free(g_rp_lines);
-    g_rp_lines = 0;
-    g_rp_count = 0;
-}
-
 static EigsValue *b_journal_replay(EigsValue *a) {
     /* optional string arg: which journal file — "journal" (the manual
      * save, default) or "autolog" (the ring: what a crashed session
@@ -1312,41 +1268,17 @@ static EigsValue *b_journal_replay(EigsValue *a) {
     int n = 0;
     unsigned char *tape = fs_read_staged(path, &n);
     if (!tape) return eigs_value_new_int(0);
-    int ok = eigs_set_replay_tape((const char *)tape, (size_t)n, 0);
-    /* parse the I records: the session's input lines, in order */
-    rp_clear();
-    if (ok) {
-        int cap = 0;
-        int i = 0;
-        while (i < n) {
-            int e = i;
-            while (e < n && tape[e] != '\n') e++;
-            if (e - i > 2 && tape[i] == 'I' && tape[i + 1] == ' ') {
-                char *src = jrn_unescape((const char *)tape + i + 2, e - i - 2);
-                if (src) {
-                    if (g_rp_count == cap) {
-                        cap = cap ? cap * 2 : 8;
-                        char **nl = realloc(g_rp_lines,
-                                            (size_t)cap * sizeof(char *));
-                        if (!nl) { free(src); break; }
-                        g_rp_lines = nl;
-                    }
-                    g_rp_lines[g_rp_count++] = src;
-                }
-            }
-            i = e + 1;
-        }
-    }
+    int ok = journal_install(tape, n, &g_rp);
     free(tape);                             /* the runtime copied it */
     serial_write(ok ? "[m11] journal: session loaded — replay begins after this eval\n"
                     : "[m11] journal: replay tape rejected\n");
-    return eigs_value_new_int(ok ? (double)g_rp_count : 0);
+    return eigs_value_new_int(ok ? g_rp.count : 0);
 }
 
 static EigsValue *b_journal_stop(EigsValue *a) {
     (void)a;
     eigs_set_replay_tape(0, 0, 0);
-    rp_clear();
+    journal_clear(&g_rp);
     return eigs_value_new_int(1);
 }
 
@@ -1908,6 +1840,10 @@ int eigs_run_demo(void) {
     serial_write("[m7.5] ROM bundle registered: ");
     serial_write_dec((uint64_t)eigs_bundle_count());
     serial_write(" modules\n");
+    if (!journal_declare_kinds()) {
+        serial_write("[m11] journal: cannot declare machine reading kinds FAIL\n");
+        return 0;
+    }
     register_vitals();
     serial_write("[m8] machine vitals registered (heap/mem/ticks)\n");
     g_primary = st;
@@ -2612,12 +2548,12 @@ static void repl_eval(const char *src) {
  * reads served from the tape in recorded order), then replay mode is
  * ended so live typing never consumes stale tape records. */
 static void jrn_drive(void) {
-    if (!g_rp_count) return;
+    if (!g_rp.count) return;
     g_rp_driving = 1;                /* a replay must not record itself */
     if (g_auto_on) eigs_set_trace_sink(0, 0);   /* nor fill the ring */
     con_write("[journal] session replay:\n");
-    for (int i = 0; i < g_rp_count; i++) {
-        const char *src = g_rp_lines[i];
+    for (int i = 0; i < g_rp.count; i++) {
+        const char *src = g_rp.lines[i];
         con_write("eigs> ");
         for (const char *p = src; *p; p++) {
             if (*p == '\n') { if (p[1]) con_write("\n....> "); }
@@ -2626,7 +2562,7 @@ static void jrn_drive(void) {
         con_putc('\n');
         repl_eval(src);
     }
-    rp_clear();
+    journal_clear(&g_rp);
     eigs_set_replay_tape(0, 0, 0);
     g_rp_driving = 0;
     if (g_auto_on) jrn_sink_install();

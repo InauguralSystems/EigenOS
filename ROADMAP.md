@@ -538,13 +538,13 @@ upstream, never worked around.
       given the durable input.
       **Phase 2 — the session journal (DONE 2026-07-03).** The REPL's
       input lines join the tape as `I <escaped-source>` records,
-      interleaved with the runtime's L/A/N records in the same journal
-      (the runtime's replay reader skips non-N lines by contract, so
-      no upstream change was needed — the tape format is extensible
-      from the embedder side). A multi-line block is one I record.
-      `journal_replay of []` now replays the WHOLE SESSION in one
-      command: it loads the journal, installs the nondet tape, parses
-      the I records, and the REPL loop drives them BETWEEN evals (the
+      interleaved with runtime records. A multi-line block is one I
+      record. EigenOS decodes these inputs and removes them before
+      installing the runtime tape. It preserves version headers,
+      stream associations, readings and their continuation records.
+      The HAL declares the kinds of its recorded values on startup.
+      `journal_replay of []` replaces the pending inputs only when the
+      runtime accepts the tape. The REPL drives them BETWEEN evals (the
       only legal spot — an eval inside a builtin would nest the VM),
       echoing each unit with reconstructed prompts; replay mode then
       ends so live typing never consumes stale records. journal_*

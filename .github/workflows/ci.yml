@@ -150,6 +150,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: make -j"$(nproc)" -C EigenScript
 
+      - name: Journal record and replay
+        working-directory: EigenOS
+        run: make journal-check
+
       - name: Boot gate
         working-directory: EigenOS
         run: sh tools/boot_gate.sh build/boot_gate.serial.log
