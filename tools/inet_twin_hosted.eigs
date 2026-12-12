@@ -163,6 +163,25 @@ r is inet.arp_resolve of [[10, 0, 2, 2], 100]
 check of ["second resolve hits the CACHE", r, [0x52, 0x55, 0x0A, 0x00, 0x02, 0x02]]
 check of ["cache hit sent nothing", len of t_sent, 0]
 
+# A reply not correlated with arp_resolve cannot replace that cache hit.
+spoof is []
+extend of [spoof, arpreply]
+spoof[6] is 0x02
+spoof[7] is 0xAA
+spoof[8] is 0xBB
+spoof[9] is 0xCC
+spoof[10] is 0xDD
+spoof[11] is 0x01
+spoof[22] is 0x02
+spoof[23] is 0xAA
+spoof[24] is 0xBB
+spoof[25] is 0xCC
+spoof[26] is 0xDD
+spoof[27] is 0x01
+reset of ([frame of spoof])
+inet.pump of []
+check of ["unsolicited gateway reply cannot replace cache", inet.arp_lookup of ([10, 0, 2, 2]), [0x52, 0x55, 0x0A, 0x00, 0x02, 0x02]]
+
 # ---- ARP: who-has us -> exact reply; who-has other -> silence ----
 whohas is []
 extend of [whohas, [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]]
@@ -184,7 +203,7 @@ extend of [want, [10, 0, 2, 15]]
 extend of [want, [0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0x01]]
 extend of [want, [10, 0, 2, 99]]
 bytes_eq of ["ARP reply bytes exact", t_sent[0], want]
-check of ["the asker was cached too", inet.arp_lookup of ([10, 0, 2, 99]), [0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0x01]]
+check of ["unsolicited request does not populate cache", inet.arp_lookup of ([10, 0, 2, 99]), 0]
 
 otherhas is []
 extend of [otherhas, whohas]
