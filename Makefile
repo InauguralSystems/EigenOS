@@ -200,7 +200,7 @@ build/eigsfs_%.o: $(EIGS)/src/freestanding/%.c | build
 
 # The HAL glue: runtime cflags (SSE) so variadic FP + the double return
 # from eigs_value_as_num are handled; -Isrc for the kernel headers.
-build/hal.o: src/hal.c src/kheap.h src/serial.h src/timer.h src/keyboard.h src/vga.h src/fb.h src/mouse.h src/ata.h src/irqhook.h src/io.h src/stackguard.h | build
+build/hal.o: src/hal.c src/journal_replay.h src/kheap.h src/serial.h src/timer.h src/keyboard.h src/vga.h src/fb.h src/mouse.h src/ata.h src/irqhook.h src/io.h src/stackguard.h | build
 	$(CC) $(RT_CFLAGS) -Isrc $< -o $@
 
 # Check every mandatory common HAL root plus the atomic fallbacks that this
@@ -210,6 +210,14 @@ $(KERNEL): $(OBJS) $(EIGS_OBJS) linker.ld tools/hal_roots_check.sh $(HAL_ROOTS)
 	sh tools/hal_roots_check.sh $(HAL_ROOTS) $(OBJS) \
 	    build/hal.o -- $(filter-out build/hal.o,$(EIGS_OBJS))
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(EIGS_OBJS) -lgcc
+
+# Exercise the journal with the same runtime version as the kernel.
+.PHONY: journal-check
+journal-check: | build
+	$(MAKE) -C $(EIGS) lib
+	$(CC) -std=c11 -Wall -Wextra -Werror -Isrc -I$(EIGS)/src tools/journal_replay_test.c \
+	    $(EIGS)/libeigenscript.a -lm -lpthread -o build/journal_replay_test
+	build/journal_replay_test
 
 verify: $(KERNEL)
 	@grub-file --is-x86-multiboot2 $(KERNEL) && echo "OK: valid Multiboot2 kernel" \

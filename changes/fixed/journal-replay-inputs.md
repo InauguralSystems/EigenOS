@@ -1,0 +1,1 @@
+- Session replay separates REPL input from the runtime tape and preserves continuation records for large readings. A rejected journal leaves the previous inputs in place.
