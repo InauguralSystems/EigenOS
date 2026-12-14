@@ -14,7 +14,7 @@
 #   1. lint: `eigenscript --lint --json --lint-level error` on every module.
 #      Any error fails: a parse error (E002), an undefined name (E003), ...
 #      The one exception is E003 on a name the kernel itself provides: the
-#      builtins src/hal.c registers with eigs_register_function, derived from
+#      builtins src/hal.c registers with either callback policy, derived from
 #      hal.c on every run. Those are the kernel seam, stubbed by name.
 #   2. import: `import <stem>` in the staging directory, hosted, must exit 0
 #      within LOAD_TIMEOUT seconds. A module whose top level cannot run hosted
@@ -72,7 +72,7 @@ if [ -n "$gen" ]; then
     mk $gen || die "could not build the generated bundle modules: $(echo $gen)"
 fi
 
-kernel=$(sed -n 's/.*eigs_register_function("\([A-Za-z_][A-Za-z0-9_]*\)".*/\1/p' src/hal.c | sort -u)
+kernel=$(sed -En 's/.*eigs_register_function(_live)?\("([A-Za-z_][A-Za-z0-9_]*)".*/\2/p' src/hal.c | sort -u)
 nkernel=$(printf '%s\n' $kernel | grep -c .)
 [ "$nkernel" -gt 0 ] || die "derived no kernel builtins from src/hal.c"
 

@@ -98,7 +98,7 @@ case_ lintexit "life: FAILED (lint: lint exited 1 with no error diagnostic)" \
 # 6. a kernel builtin that hal.c stops registering: its users must go red
 #    (the kernel allowlist is derived from hal.c, not copied).
 case_ kernel "net: FAILED (lint: E003" \
-    "plant src/hal.c '/eigs_register_function(\"net_mac\",/d'"
+    "plant src/hal.c '/eigs_register_function_live(\"net_mac\",/d'"
 
 # 7. a stale allowlist entry.
 case_ stale "not in the bundle (stale; remove them): no_such_module" \

@@ -1,0 +1,1 @@
+- Journaled input callbacks rely on automatic tape recording. Replay skips hardware reads and keeps output and state changes live.
