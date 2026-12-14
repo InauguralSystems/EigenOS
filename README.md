@@ -19,7 +19,7 @@ subsystem stresses EigenScript on an axis no hosted repo can reach (it has
 already surfaced the NaN-box low-canonical-malloc coupling and the compiler's
 12.7 KiB-per-AST-level stack frame, both invisible to every hosted gate).
 The runtime's external surface is surveyed in EigenScript's
-[freestanding dependency ledger](https://github.com/InauguralSystems/EigenScript/blob/main/docs/FREESTANDING.md).
+[freestanding dependency ledger](https://github.com/InauguralSystems/EigenScript/blob/main/docs/internals/FREESTANDING.md).
 
 **Target hardware:** the Pentium Dual-Core T3200 (Penryn, x86-64) — the 2008
 laptop freed from dev-baseline duty when development moved to the ASUS X540NA.
