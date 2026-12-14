@@ -62,7 +62,7 @@ define step() as:
         gfx_text of [6, 6 + i * 16, doc.lines[i], 220, 222, 235, 1]
         i is i + 1
     # caret bar after the cursor column on its row (6px bitmap advance)
-    local prefix is substr of [doc.lines[doc.cy], 0, doc.cx]
+    local prefix is doc.lines[doc.cy][:doc.cx]
     local cxpx is 6 + (len of prefix) * 6
     local cypx is 6 + doc.cy * 16
     gfx_rect of [cxpx, cypx, 1, 14, 120, 200, 255]

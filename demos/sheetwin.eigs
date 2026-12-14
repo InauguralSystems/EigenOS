@@ -48,7 +48,7 @@ define _sheet_key(code) as:
                 sv.sr is sv.sr + 1
         elif code == 8 or code == 127:
             if (len of sv.buf) > 0:
-                sv.buf is substr of [sv.buf, 0, (len of sv.buf) - 1]
+                sv.buf is sv.buf[:(len of sv.buf) - 1]
         elif code == 27:
             sv.editing is 0
             sv.buf is ""

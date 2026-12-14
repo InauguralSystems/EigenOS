@@ -169,7 +169,7 @@ define ends_with_colon(s) as:
     local n is len of s
     if n == 0:
         return 0
-    if (substr of [s, n - 1, n]) == ":":
+    if (s[n - 1:]) == ":":
         return 1
     return 0
 
@@ -382,7 +382,7 @@ if ok == 1:
                             if ev.key == "backspace":
                                 rn is len of foc.rline
                                 if rn > 0:
-                                    foc.rline is substr of [foc.rline, 0, rn - 1]
+                                    foc.rline is foc.rline[:rn - 1]
                             if ev.key == "return":
                                 # the boot console's block contract: a
                                 # line ending in ':' opens a block
