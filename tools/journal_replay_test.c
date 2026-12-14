@@ -34,6 +34,12 @@ static void reject_input(JournalInputs *active, const char *row, size_t len) {
     assert(!journal_install(journal, (int)(header + len), active));
 }
 
+static int calls;
+static EigsValue *ticks(EigsValue *arg) {
+    (void)arg;
+    return eigs_value_new_int(42 + calls++);
+}
+
 int main(void) {
     EigsState *state = eigs_open();
     assert(state && journal_declare_kinds());
@@ -41,12 +47,13 @@ int main(void) {
     input("I inside assignment\nS 0 start 0 0\n");
     assert(!used);
 
+    assert(eigs_register_function("ticks", ticks) == 0);
     eigs_set_trace_sink(sink, NULL);
     header = used;
     assert(header && tape[0] == 'V');
     input("I ticks of []\n");
-    EigsValue *v = eigs_value_new_int(42);
-    eigs_trace_record_nondet("ticks", v);
+    EigsValue *v = eigs_eval_string("ticks of []");
+    assert(v && eigs_value_as_num(v) == 42 && calls == 1);
     eigs_value_release(v);
     input("I first\\nsecond\\\\end\n");
     input("I last\n");
@@ -77,7 +84,8 @@ int main(void) {
     assert(!journal_install(missing, sizeof missing - 1, &active));
     assert(active.count == 3 && !strcmp(active.lines[2], "last"));
 
-    assert(eigs_replay_take("ticks", &v) && eigs_value_as_num(v) == 42);
+    v = eigs_eval_string("ticks of []");
+    assert(v && eigs_value_as_num(v) == 42 && calls == 1);
     eigs_value_release(v);
     assert(eigs_replay_take("vital_series", &v) && eigs_value_buffer_len(v) == 16384);
     for (int i = 0; i < 16384; i++) assert(eigs_value_buffer_get(v, i) == 100000 + i);

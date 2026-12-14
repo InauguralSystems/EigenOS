@@ -788,8 +788,8 @@ upstream, never worked around.
           `net_mac` (6-byte buffer), `net_send` (frame buffer out),
           `net_recv` (next frame buffer or null). TAPE-FIRST: a
           received frame is a nondeterministic machine INPUT, so
-          net_recv takes the M11 tape via the take/record contract
-          (eigs_replay_take / eigs_trace_record_nondet — frames ride
+          net_recv uses automatic recording at registration
+          (frames ride
           the N records' b[...] buffer form, the frameless poll
           records null): a journaled session that read frames
           replays with the recorded frames. net_send is a plain

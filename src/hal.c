@@ -172,23 +172,14 @@ void tls_init(void) {
  * ratio/uptime helpers. */
 #include "pmm.h"
 
-/* M11: vitals are NONDET machine inputs — each participates in the
- * trace tape with the take/record contract (upstream PR #365), so a
- * journaled session replays with the RECORDED machine readings instead
- * of live ones. tick_hz / mem_total_pages are boot constants and stay
- * plain. */
-static EigsValue *vital_nondet(const char *name, int64_t live) {
-    EigsValue *v;
-    if (eigs_replay_take(name, &v)) return v;
-    v = eigs_value_new_int(live);
-    eigs_trace_record_nondet(name, v);
-    return v;
-}
-static EigsValue *vital_heap_used(EigsValue *a)   { (void)a; return vital_nondet("heap_used", (double)kheap_used_bytes()); }
-static EigsValue *vital_heap_mapped(EigsValue *a) { (void)a; return vital_nondet("heap_mapped", (double)kheap_mapped_bytes()); }
-static EigsValue *vital_mem_free(EigsValue *a)    { (void)a; return vital_nondet("mem_free_pages", (double)pmm_free_pages()); }
+/* Registered inputs are served from the journal without touching the
+ * hardware during replay. Boot constants and state-changing calls stay
+ * live so replay rebuilds the machine state and produces output. */
+static EigsValue *vital_heap_used(EigsValue *a)   { (void)a; return eigs_value_new_int((double)kheap_used_bytes()); }
+static EigsValue *vital_heap_mapped(EigsValue *a) { (void)a; return eigs_value_new_int((double)kheap_mapped_bytes()); }
+static EigsValue *vital_mem_free(EigsValue *a)    { (void)a; return eigs_value_new_int((double)pmm_free_pages()); }
 static EigsValue *vital_mem_total(EigsValue *a)   { (void)a; return eigs_value_new_int((double)pmm_total_pages()); }
-static EigsValue *vital_ticks(EigsValue *a)       { (void)a; return vital_nondet("ticks", (double)timer_ticks()); }
+static EigsValue *vital_ticks(EigsValue *a)       { (void)a; return eigs_value_new_int((double)timer_ticks()); }
 static EigsValue *vital_tick_hz(EigsValue *a)     { (void)a; return eigs_value_new_int((double)timer_hz()); }
 
 /* CPU die-temperature MARGIN (degrees below TjMax) via the Core-2 DTS.
@@ -218,9 +209,7 @@ static EigsValue *vital_cpu_margin(EigsValue *a) {
         if (lo & (1u << 31)) m = (double)((lo >> 16) & 0x7F);
     }
     EigsValue *v;
-    if (eigs_replay_take("cpu_margin", &v)) return v;
     v = eigs_value_new_num(m); /* temperature margin is a measured quantity */
-    eigs_trace_record_nondet("cpu_margin", v);
     return v;
 }
 
@@ -280,7 +269,6 @@ static uint64_t vh_tick(unsigned i) {
 
 static EigsValue *b_vital_at(EigsValue *a) {   /* [name, tick] -> num|null */
     EigsValue *v;
-    if (eigs_replay_take("vital_at", &v)) return v;
     char name[32];
     v = eigs_value_new_null();
     if (arg_list_min(a, 2)) {
@@ -304,13 +292,11 @@ static EigsValue *b_vital_at(EigsValue *a) {   /* [name, tick] -> num|null */
             }
         }
     }
-    eigs_trace_record_nondet("vital_at", v);
     return v;
 }
 
 static EigsValue *b_vital_series(EigsValue *a) { /* [name, n] -> buffer */
     EigsValue *v;
-    if (eigs_replay_take("vital_series", &v)) return v;
     char name[32];
     int n = 0, ok = 0;
     if (arg_list_min(a, 2)) {
@@ -325,14 +311,12 @@ static EigsValue *b_vital_series(EigsValue *a) { /* [name, n] -> buffer */
     for (int i = 0; i < n; i++)                 /* oldest->newest window */
         eigs_value_buffer_set(v, i,
             vh_field(g_vh_count - (unsigned)n + (unsigned)i, name));
-    eigs_trace_record_nondet("vital_series", v);
     return v;
 }
 
 static EigsValue *b_history_span(EigsValue *a) { /* -> [oldest, newest, count] */
     (void)a;
     EigsValue *v;
-    if (eigs_replay_take("history_span", &v)) return v;
     v = eigs_value_new_list(3);
     EigsValue *e;
     e = eigs_value_new_int(g_vh_count ? (double)vh_tick(0) : 0);
@@ -341,7 +325,6 @@ static EigsValue *b_history_span(EigsValue *a) { /* -> [oldest, newest, count] *
     eigs_value_list_append(v, e); eigs_value_release(e);
     e = eigs_value_new_int((double)g_vh_count);
     eigs_value_list_append(v, e); eigs_value_release(e);
-    eigs_trace_record_nondet("history_span", v);
     return v;
 }
 
@@ -349,9 +332,9 @@ static void register_vitals(void) {
     eigs_register_function("heap_used",       vital_heap_used);
     eigs_register_function("heap_mapped",     vital_heap_mapped);
     eigs_register_function("mem_free_pages",  vital_mem_free);
-    eigs_register_function("mem_total_pages", vital_mem_total);
+    eigs_register_function_live("mem_total_pages", vital_mem_total);
     eigs_register_function("ticks",           vital_ticks);
-    eigs_register_function("tick_hz",         vital_tick_hz);
+    eigs_register_function_live("tick_hz",         vital_tick_hz);
     eigs_register_function("cpu_margin",      vital_cpu_margin);
     eigs_register_function("vital_at",        b_vital_at);
     eigs_register_function("vital_series",    b_vital_series);
@@ -527,11 +510,11 @@ static EigsValue *b_task_kill(EigsValue *arg) {
 }
 
 static void register_tasks(void) {
-    eigs_register_function("task_spawn", b_task_spawn);
-    eigs_register_function("task_step",  b_task_step);
-    eigs_register_function("task_read",  b_task_read);
-    eigs_register_function("task_alive", b_task_alive);
-    eigs_register_function("task_kill",  b_task_kill);
+    eigs_register_function_live("task_spawn", b_task_spawn);
+    eigs_register_function_live("task_step",  b_task_step);
+    eigs_register_function_live("task_read",  b_task_read);
+    eigs_register_function_live("task_alive", b_task_alive);
+    eigs_register_function_live("task_kill",  b_task_kill);
 }
 
 /* ---- M10: the block device, EigenScript-visible ----
@@ -609,13 +592,13 @@ static EigsValue *b_blk_flush(EigsValue *a) {
 }
 
 static void register_blk(void) {
-    eigs_register_function("blk_present", b_blk_present);
-    eigs_register_function("blk_sectors", b_blk_sectors);
-    eigs_register_function("blk_model",   b_blk_model);
-    eigs_register_function("blk_read",    b_blk_read);
-    eigs_register_function("blk_write",   b_blk_write);
-    eigs_register_function("blk_unlock",  b_blk_unlock);
-    eigs_register_function("blk_flush",   b_blk_flush);
+    eigs_register_function_live("blk_present", b_blk_present);
+    eigs_register_function_live("blk_sectors", b_blk_sectors);
+    eigs_register_function_live("blk_model",   b_blk_model);
+    eigs_register_function_live("blk_read",    b_blk_read);
+    eigs_register_function_live("blk_write",   b_blk_write);
+    eigs_register_function_live("blk_unlock",  b_blk_unlock);
+    eigs_register_function_live("blk_flush",   b_blk_flush);
 }
 
 /* ---- M12: raw port I/O — devices become script territory ----
@@ -662,12 +645,12 @@ static EigsValue *b_outw(EigsValue *a) { return b_out_common(a, 2); }
 static EigsValue *b_outl(EigsValue *a) { return b_out_common(a, 4); }
 
 static void register_ports(void) {
-    eigs_register_function("inb",  b_inb);
-    eigs_register_function("inw",  b_inw);
-    eigs_register_function("inl",  b_inl);
-    eigs_register_function("outb", b_outb);
-    eigs_register_function("outw", b_outw);
-    eigs_register_function("outl", b_outl);
+    eigs_register_function_live("inb",  b_inb);
+    eigs_register_function_live("inw",  b_inw);
+    eigs_register_function_live("inl",  b_inl);
+    eigs_register_function_live("outb", b_outb);
+    eigs_register_function_live("outw", b_outw);
+    eigs_register_function_live("outl", b_outl);
 }
 
 /* ---- M12 phase 2: the IRQ-claim seam (mechanism in irqhook.c) ----
@@ -694,13 +677,13 @@ static EigsValue *b_irq_release(EigsValue *a) {
 static EigsValue *b_irq_read(EigsValue *a) {     /* irq -> byte | -1 */
     int irq = (a && eigs_value_type(a) == EIGS_TYPE_NUM)
                   ? (int)eigs_value_as_num(a) : -1;
-    return vital_nondet("irq_read", (double)irq_hook_read(irq));
+    return eigs_value_new_int((double)irq_hook_read(irq));
 }
 
 static EigsValue *b_irq_dropped(EigsValue *a) {  /* irq -> lost-byte count */
     int irq = (a && eigs_value_type(a) == EIGS_TYPE_NUM)
                   ? (int)eigs_value_as_num(a) : -1;
-    return vital_nondet("irq_dropped", (double)irq_hook_dropped(irq));
+    return eigs_value_new_int((double)irq_hook_dropped(irq));
 }
 
 /* ---- M12 phase 3: the .eigs keyboard driver's seams ----
@@ -723,7 +706,7 @@ static EigsValue *b_kbd_inject(EigsValue *a) {   /* [code, down, mods] -> 1 */
 
 static EigsValue *b_kbd_take(EigsValue *a) {     /* -> char code | -1 */
     (void)a;
-    return vital_nondet("kbd_take", (double)kbd_getchar());
+    return eigs_value_new_int((double)kbd_getchar());
 }
 
 static EigsValue *b_kbd_driver(EigsValue *a) {   /* tid -> 1; -1 unregisters */
@@ -733,13 +716,13 @@ static EigsValue *b_kbd_driver(EigsValue *a) {   /* tid -> 1; -1 unregisters */
 }
 
 static void register_irq(void) {
-    eigs_register_function("irq_claim",   b_irq_claim);
-    eigs_register_function("irq_release", b_irq_release);
+    eigs_register_function_live("irq_claim",   b_irq_claim);
+    eigs_register_function_live("irq_release", b_irq_release);
     eigs_register_function("irq_read",    b_irq_read);
     eigs_register_function("irq_dropped", b_irq_dropped);
-    eigs_register_function("kbd_inject",  b_kbd_inject);
+    eigs_register_function_live("kbd_inject",  b_kbd_inject);
     eigs_register_function("kbd_take",    b_kbd_take);
-    eigs_register_function("kbd_driver",  b_kbd_driver);
+    eigs_register_function_live("kbd_driver",  b_kbd_driver);
 }
 
 /* ---- M13: the NIC, EigenScript-visible — the FRAME seam ----
@@ -747,7 +730,7 @@ static void register_irq(void) {
  * demos/net.eigs speaks ARP over these four builtins, and everything
  * above the frame boundary (IP/UDP, M13-2) stays .eigs. Tape-first:
  * a received frame is a NONDETERMINISTIC machine input, so net_recv
- * takes the M11 tape with the take/record contract exactly like the
+ * uses automatic journal recording like the
  * vitals — a journaled session that read frames replays with the
  * RECORDED frames (buffers ride the N records' b[...] form; the
  * frameless poll records null). net_send is a plain side effect, the
@@ -781,7 +764,6 @@ static EigsValue *b_net_send(EigsValue *a) {     /* buffer -> 1|0 */
 static EigsValue *b_net_recv(EigsValue *a) {     /* -> buffer | null */
     (void)a;
     EigsValue *v;
-    if (eigs_replay_take("net_recv", &v)) return v;
     uint8_t f[2048];
     int n = e1000_recv(f, sizeof f);
     if (n > 0) {
@@ -791,14 +773,13 @@ static EigsValue *b_net_recv(EigsValue *a) {     /* -> buffer | null */
     } else {
         v = eigs_value_new_null();
     }
-    eigs_trace_record_nondet("net_recv", v);
     return v;
 }
 
 static void register_net(void) {
-    eigs_register_function("net_present", b_net_present);
-    eigs_register_function("net_mac",     b_net_mac);
-    eigs_register_function("net_send",    b_net_send);
+    eigs_register_function_live("net_present", b_net_present);
+    eigs_register_function_live("net_mac",     b_net_mac);
+    eigs_register_function_live("net_send",    b_net_send);
     eigs_register_function("net_recv",    b_net_recv);
 }
 
@@ -1078,15 +1059,15 @@ static EigsValue *b_fs_format(EigsValue *a) {        /* the manual act */
 }
 
 static void register_fs(void) {
-    eigs_register_function("file_exists",    b_fs_file_exists);
-    eigs_register_function("read_text",      b_fs_read_text);
-    eigs_register_function("read_bytes_buf", b_fs_read_bytes_buf);
-    eigs_register_function("write_text",     b_fs_write_text);
-    eigs_register_function("write_bytes",    b_fs_write_bytes);
-    eigs_register_function("rename",         b_fs_rename);
-    eigs_register_function("remove_file",    b_fs_remove_file);
-    eigs_register_function("fs_mount",       b_fs_mount);
-    eigs_register_function("fs_format",      b_fs_format);
+    eigs_register_function_live("file_exists",    b_fs_file_exists);
+    eigs_register_function_live("read_text",      b_fs_read_text);
+    eigs_register_function_live("read_bytes_buf", b_fs_read_bytes_buf);
+    eigs_register_function_live("write_text",     b_fs_write_text);
+    eigs_register_function_live("write_bytes",    b_fs_write_bytes);
+    eigs_register_function_live("rename",         b_fs_rename);
+    eigs_register_function_live("remove_file",    b_fs_remove_file);
+    eigs_register_function_live("fs_mount",       b_fs_mount);
+    eigs_register_function_live("fs_format",      b_fs_format);
 }
 
 /* ---- M11: the machine journal ----
@@ -1283,10 +1264,10 @@ static EigsValue *b_journal_stop(EigsValue *a) {
 }
 
 static void register_journal(void) {
-    eigs_register_function("journal_on",     b_journal_on);
-    eigs_register_function("journal_off",    b_journal_off);
-    eigs_register_function("journal_replay", b_journal_replay);
-    eigs_register_function("journal_stop",   b_journal_stop);
+    eigs_register_function_live("journal_on",     b_journal_on);
+    eigs_register_function_live("journal_off",    b_journal_off);
+    eigs_register_function_live("journal_replay", b_journal_replay);
+    eigs_register_function_live("journal_stop",   b_journal_stop);
 }
 
 /* M9.5: pixels and a pointer — ext_gfx's second backend. The same
@@ -1464,8 +1445,7 @@ static EigsValue *b_gfx_present(EigsValue *a) {
 static EigsValue *b_gfx_ticks(EigsValue *a) {
     (void)a;
     uint32_t hz = timer_hz(); if (!hz) hz = 100;
-    return vital_nondet("gfx_ticks",
-                        (double)(timer_ticks() * 1000ULL / hz));
+    return eigs_value_new_int((double)(timer_ticks() * 1000ULL / hz));
 }
 
 static EigsValue *b_gfx_delay(EigsValue *a) {
@@ -1760,35 +1740,35 @@ static EigsValue *b_task_eval(EigsValue *a) {
     return eigs_value_new_string(out);
 }
 
-static EigsValue *b_mouse_x(EigsValue *a)  { (void)a; return vital_nondet("mouse_x", (double)mouse_x()); }
-static EigsValue *b_mouse_y(EigsValue *a)  { (void)a; return vital_nondet("mouse_y", (double)mouse_y()); }
-static EigsValue *b_mouse_btn(EigsValue *a){ (void)a; return vital_nondet("mouse_buttons", (double)mouse_buttons()); }
+static EigsValue *b_mouse_x(EigsValue *a)  { (void)a; return eigs_value_new_int((double)mouse_x()); }
+static EigsValue *b_mouse_y(EigsValue *a)  { (void)a; return eigs_value_new_int((double)mouse_y()); }
+static EigsValue *b_mouse_btn(EigsValue *a){ (void)a; return eigs_value_new_int((double)mouse_buttons()); }
 
 static void register_gfx(void) {
-    eigs_register_function("gfx_open",    b_gfx_open);
-    eigs_register_function("gfx_close",   b_gfx_close);
-    eigs_register_function("gfx_clear",   b_gfx_clear);
-    eigs_register_function("gfx_rect",    b_gfx_rect);
-    eigs_register_function("gfx_line",    b_gfx_line);
-    eigs_register_function("gfx_point",   b_gfx_point);
-    eigs_register_function("gfx_circle",  b_gfx_circle);
-    eigs_register_function("gfx_text",    b_gfx_text);
-    eigs_register_function("gfx_present", b_gfx_present);
-    eigs_register_function("gfx_poll",    b_gfx_poll);
+    eigs_register_function_live("gfx_open",    b_gfx_open);
+    eigs_register_function_live("gfx_close",   b_gfx_close);
+    eigs_register_function_live("gfx_clear",   b_gfx_clear);
+    eigs_register_function_live("gfx_rect",    b_gfx_rect);
+    eigs_register_function_live("gfx_line",    b_gfx_line);
+    eigs_register_function_live("gfx_point",   b_gfx_point);
+    eigs_register_function_live("gfx_circle",  b_gfx_circle);
+    eigs_register_function_live("gfx_text",    b_gfx_text);
+    eigs_register_function_live("gfx_present", b_gfx_present);
+    eigs_register_function_live("gfx_poll",    b_gfx_poll);
     eigs_register_function("gfx_ticks",   b_gfx_ticks);
-    eigs_register_function("gfx_delay",   b_gfx_delay);
-    eigs_register_function("gfx_title",   b_gfx_title);
+    eigs_register_function_live("gfx_delay",   b_gfx_delay);
+    eigs_register_function_live("gfx_title",   b_gfx_title);
     /* the pointer as a vital: sample mouse_x into a binding and the
      * observer reads the pointer's trajectory, same as heap_pressure */
     eigs_register_function("mouse_x",       b_mouse_x);
     eigs_register_function("mouse_y",       b_mouse_y);
     eigs_register_function("mouse_buttons", b_mouse_btn);
     /* MD: the WM's window seams (meaningful from the primary state) */
-    eigs_register_function("task_view",  b_task_view);
-    eigs_register_function("task_key",   b_task_key);
-    eigs_register_function("task_wheel", b_task_wheel);
-    eigs_register_function("task_eval",  b_task_eval);
-    eigs_register_function("gfx_clip",   b_gfx_clip);
+    eigs_register_function_live("task_view",  b_task_view);
+    eigs_register_function_live("task_key",   b_task_key);
+    eigs_register_function_live("task_wheel", b_task_wheel);
+    eigs_register_function_live("task_eval",  b_task_eval);
+    eigs_register_function_live("gfx_clip",   b_gfx_clip);
 }
 
 /* What a WINDOW task can call: draw (viewport-bound), read its size,
@@ -1796,23 +1776,23 @@ static void register_gfx(void) {
  * task's state at spawn — eigs_register_function binds into whichever
  * state is attached, which is the fresh task state at that point. */
 static void register_task_side(void) {
-    eigs_register_function("gfx_open",    b_gfx_open);
-    eigs_register_function("gfx_close",   b_gfx_close);
-    eigs_register_function("gfx_clear",   b_gfx_clear);
-    eigs_register_function("gfx_rect",    b_gfx_rect);
-    eigs_register_function("gfx_line",    b_gfx_line);
-    eigs_register_function("gfx_point",   b_gfx_point);
-    eigs_register_function("gfx_circle",  b_gfx_circle);
-    eigs_register_function("gfx_text",    b_gfx_text);
-    eigs_register_function("gfx_present", b_gfx_present);
-    eigs_register_function("gfx_poll",    b_gfx_poll);   /* -> null in a task */
+    eigs_register_function_live("gfx_open",    b_gfx_open);
+    eigs_register_function_live("gfx_close",   b_gfx_close);
+    eigs_register_function_live("gfx_clear",   b_gfx_clear);
+    eigs_register_function_live("gfx_rect",    b_gfx_rect);
+    eigs_register_function_live("gfx_line",    b_gfx_line);
+    eigs_register_function_live("gfx_point",   b_gfx_point);
+    eigs_register_function_live("gfx_circle",  b_gfx_circle);
+    eigs_register_function_live("gfx_text",    b_gfx_text);
+    eigs_register_function_live("gfx_present", b_gfx_present);
+    eigs_register_function_live("gfx_poll",    b_gfx_poll);   /* -> null in a task */
     eigs_register_function("gfx_ticks",   b_gfx_ticks);
-    eigs_register_function("gfx_delay",   b_gfx_delay);
-    eigs_register_function("gfx_title",   b_gfx_title);
-    eigs_register_function("win_key",     b_win_key);
-    eigs_register_function("win_wheel",   b_win_wheel);
-    eigs_register_function("win_w",       b_win_w);
-    eigs_register_function("win_h",       b_win_h);
+    eigs_register_function_live("gfx_delay",   b_gfx_delay);
+    eigs_register_function_live("gfx_title",   b_gfx_title);
+    eigs_register_function_live("win_key",     b_win_key);
+    eigs_register_function_live("win_wheel",   b_win_wheel);
+    eigs_register_function_live("win_w",       b_win_w);
+    eigs_register_function_live("win_h",       b_win_h);
     register_vitals();
     register_fs();      /* windows get the un-carved fs surface too */
     register_irq();     /* M12: a driver task drains its claimed ring */
