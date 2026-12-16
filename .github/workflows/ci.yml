@@ -154,6 +154,13 @@ jobs:
         working-directory: EigenOS
         run: make journal-check
 
+      # EigenScript#3112: the runtime hash key the HAL derives; RDRAND is
+      # forced to fail every way it can and the jitter fallback is checked.
+      - name: Hash key derivation
+        if: ${{ !cancelled() }}
+        working-directory: EigenOS
+        run: make hashkey-check
+
       - name: Boot gate
         working-directory: EigenOS
         run: sh tools/boot_gate.sh build/boot_gate.serial.log
