@@ -43,8 +43,9 @@ MINI_CFLAGS := -fno-builtin -ffp-contract=off -fno-math-errno \
 EIGS_VAR   = $(shell env -u MAKEFLAGS -u MAKELEVEL make --no-print-directory -s \
                  -C $(EIGS) print-$(1) | tr ' ' '\n' | sed -n 's#^src/\(.*\)\.c$$#\1#p')
 EIGS_SRCS := $(filter-out $(call EIGS_VAR,CLI_ONLY),$(call EIGS_VAR,SOURCES))
-# Only a goal that builds needs the list: `make clean` works with no sibling.
-ifneq ($(filter-out clean,$(or $(MAKECMDGOALS),all)),)
+# Only a goal that builds needs the list: `make clean` and `make hashkey-check`
+# work with no sibling.
+ifneq ($(filter-out clean hashkey-check,$(or $(MAKECMDGOALS),all)),)
 ifeq ($(strip $(EIGS_SRCS)),)
 $(error derived an EMPTY runtime source list from $(EIGS)/Makefile (print-SOURCES minus print-CLI_ONLY))
 endif
@@ -200,7 +201,7 @@ build/eigsfs_%.o: $(EIGS)/src/freestanding/%.c | build
 
 # The HAL glue: runtime cflags (SSE) so variadic FP + the double return
 # from eigs_value_as_num are handled; -Isrc for the kernel headers.
-build/hal.o: src/hal.c src/journal_replay.h src/kheap.h src/serial.h src/timer.h src/keyboard.h src/vga.h src/fb.h src/mouse.h src/ata.h src/irqhook.h src/io.h src/stackguard.h | build
+build/hal.o: src/hal.c src/journal_replay.h src/kheap.h src/serial.h src/timer.h src/keyboard.h src/vga.h src/fb.h src/mouse.h src/ata.h src/irqhook.h src/io.h src/stackguard.h src/hashkey.h | build
 	$(CC) $(RT_CFLAGS) -Isrc $< -o $@
 
 # Check every mandatory common HAL root plus the atomic fallbacks that this
@@ -218,6 +219,12 @@ journal-check: | build
 	$(CC) -std=c11 -Wall -Wextra -Werror -Isrc -I$(EIGS)/src tools/journal_replay_test.c \
 	    $(EIGS)/libeigenscript.a -lm -lpthread -o build/journal_replay_test
 	build/journal_replay_test
+
+# EigenScript#3112: the hash-key derivation (src/hashkey.h) on the host,
+# with RDRAND forced to fail in each way it can and the jitter fallback seen.
+hashkey-check: | build
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Isrc tools/hashkey_test.c -o build/hashkey_test
+	build/hashkey_test
 
 verify: $(KERNEL)
 	@grub-file --is-x86-multiboot2 $(KERNEL) && echo "OK: valid Multiboot2 kernel" \

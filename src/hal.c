@@ -1812,8 +1812,54 @@ static const char *bundle_provider(const char *name, void *ud) {
     return eigs_bundle_lookup(name);
 }
 
+/* EigenScript#3112: dictionaries, module namespaces and environments hash
+ * string keys under one 128-bit key, and the freestanding runtime has no OS
+ * entropy, so the HAL supplies it before the first state. The derivation
+ * (validated RDRAND where CPUID.01H:ECX[30] reports it, TSC jitter across
+ * PIT ticks always, SipHash compression of both) lives in src/hashkey.h so
+ * tools/hashkey_test.c can run it on the host. The #ifdef keeps this file
+ * building against an EigenScript that predates the call. */
+#ifdef EIGS_EMBED_HASH_KEY
+#include "hashkey.h"
+static int hal_rdrand_step(uint64_t *out, void *ud) {
+    (void)ud;
+    unsigned char ok;
+    uint64_t v;
+    __asm__ volatile ("rdrand %0; setc %1" : "=r"(v), "=qm"(ok) : : "cc");
+    *out = v;
+    return ok;
+}
+static uint64_t hal_tsc(void *ud) {
+    (void)ud;
+    uint32_t lo, hi;
+    __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+static uint64_t hal_ticks(void *ud) { (void)ud; return timer_ticks(); }
+static int hal_hash_key(unsigned char key[16]) {
+    uint32_t ax, bx, cx, dx;
+    __asm__ volatile ("cpuid" : "=a"(ax), "=b"(bx), "=c"(cx), "=d"(dx) : "a"(1));
+    HashKeySource src = { ((cx >> 30) & 1) ? hal_rdrand_step : 0, hal_tsc, hal_ticks, 0 };
+    return hashkey_derive(&src, key);
+}
+#endif
+
 int eigs_run_demo(void) {
     tls_init();
+#ifdef EIGS_EMBED_HASH_KEY
+    {
+        unsigned char key[16];
+        int rdrand = hal_hash_key(key);
+        int refused = eigs_set_hash_key(key) != 0;
+        memset(key, 0, sizeof key);
+        if (refused) {
+            serial_write("[m5] hash key refused FAILED\n");
+            return 0;
+        }
+        serial_write(rdrand ? "[m5] hash key supplied (rdrand + jitter)\n"
+                            : "[m5] hash key supplied (jitter)\n");
+    }
+#endif
     EigsState *st = eigs_open();
     if (!st) { serial_write("[m5] eigs_open FAILED\n"); return 0; }
     eigs_set_source_provider(bundle_provider, 0);
