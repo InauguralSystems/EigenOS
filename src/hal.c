@@ -1815,12 +1815,15 @@ static const char *bundle_provider(const char *name, void *ud) {
 /* EigenScript#3112: dictionaries, module namespaces and environments hash
  * string keys under one 128-bit key, and the freestanding runtime has no OS
  * entropy, so the HAL supplies it before the first state. The derivation
- * (validated RDRAND where CPUID.01H:ECX[30] reports it, TSC jitter across
- * PIT ticks always, SipHash compression of both) lives in src/hashkey.h so
+ * (validated RDRAND when available, TSC jitter across PIT ticks always,
+ * SipHash compression of both) lives in src/hashkey.h so
  * tools/hashkey_test.c can run it on the host. The #ifdef keeps this file
  * building against an EigenScript that predates the call. */
 #ifdef EIGS_EMBED_HASH_KEY
 #include "hashkey.h"
+/* Inline asm bypasses -march. Keep the instruction out of the T3200
+ * image entirely, even when the build host supports it. */
+#ifdef __RDRND__
 static int hal_rdrand_step(uint64_t *out, void *ud) {
     (void)ud;
     unsigned char ok;
@@ -1829,6 +1832,7 @@ static int hal_rdrand_step(uint64_t *out, void *ud) {
     *out = v;
     return ok;
 }
+#endif
 static uint64_t hal_tsc(void *ud) {
     (void)ud;
     uint32_t lo, hi;
@@ -1837,9 +1841,12 @@ static uint64_t hal_tsc(void *ud) {
 }
 static uint64_t hal_ticks(void *ud) { (void)ud; return timer_ticks(); }
 static int hal_hash_key(unsigned char key[16]) {
+    HashKeySource src = { .tsc = hal_tsc, .ticks = hal_ticks };
+#ifdef __RDRND__
     uint32_t ax, bx, cx, dx;
     __asm__ volatile ("cpuid" : "=a"(ax), "=b"(bx), "=c"(cx), "=d"(dx) : "a"(1));
-    HashKeySource src = { ((cx >> 30) & 1) ? hal_rdrand_step : 0, hal_tsc, hal_ticks, 0 };
+    if (cx & (1u << 30)) src.rdrand = hal_rdrand_step;
+#endif
     return hashkey_derive(&src, key);
 }
 #endif
